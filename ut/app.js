@@ -193,23 +193,87 @@ function renderEquity(D){
  update();
 }
 
+function renderGarage(D){
+ const G=D.garage;if(!G||!$('#gar'))return;
+ const vehicles=Array.isArray(G.vehicles)?G.vehicles:[];
+ const byId={};vehicles.forEach(v=>byId[v.id]=v);
+ const vName=id=>id==='unassigned'?'Unassigned':(byId[id]?(byId[id].name||byId[id].id):String(id||''));
+ const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+ const pd=x=>{if(!x)return null;const a=String(x).split('-').map(Number);if(a.length<3||a.some(isNaN))return null;return new Date(a[0],a[1]-1,a[2]);};
+ const ref=pd(G.asOf)||new Date();
+ const fd=x=>{const d=pd(x);return d?d.toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric'}):String(x||'');};
+ const days=x=>{const d=pd(x);return d===null?null:Math.round((d-ref)/864e5);};
+ const duePill=x=>{const n=days(x);if(n===null)return'';if(n<0)return'<span class="pill danger">Overdue</span>';if(n<=30)return'<span class="pill warning">Due soon</span>';return'';};
+ const dueColor=x=>{const n=days(x);return n===null?'':n<0?'color:var(--bad)':n<=30?'color:var(--warn)':'';};
+ const rateTxt=r=>r===null||r===undefined||r===''?'':((+r<=1?+r*100:+r).toLocaleString('en-US',{maximumFractionDigits:2})+'%');
+ const toneMap={danger:'danger',warn:'warning',warning:'warning',success:'success',info:''};
+ const toneTxt={danger:'Alert',warn:'Warning',warning:'Warning',success:'OK',info:'Info'};
+ const flags=Array.isArray(G.flags)?G.flags:[];
+ const flagHtml=flags.length?`<h2>Needs attention</h2><div class="card">${flags.map(f=>`<div class="row"><div class="main"><div class="k">${esc(vName(f.v))}</div><div class="t">${esc(f.t||'')}</div><div class="d">${esc(f.d||'')}</div></div><span class="pill ${toneMap[f.tone]||''}">${esc(toneTxt[f.tone]||f.tone||'Info')}</span></div>`).join('')}</div>`:'';
+ const maintHtml=v=>{const ms=(Array.isArray(v.maintenance)?v.maintenance:[]).filter(m=>m.status!=='done').slice().sort((a,b)=>{const da=pd(a.due),db=pd(b.due);return (da?da.getTime():1/0)-(db?db.getTime():1/0);});
+  if(!ms.length)return'';
+  return`<div class="k" style="font-size:11px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;margin-top:14px">Maintenance</div>${ms.map(m=>`<div class="row"><div class="main"><div class="t">${esc(m.item||'')}</div><div class="d">${[m.dueMiles?Number(m.dueMiles).toLocaleString()+' mi':'',m.note?esc(m.note):''].filter(Boolean).join(' · ')}</div></div><div><div class="amt" style="${dueColor(m.due)}">${m.due?fd(m.due):''}</div><span class="pill ${m.status==='overdue'?'danger':m.status==='upcoming'?'warning':''}">${esc(m.status||'')}</span></div></div>`).join('')}`;};
+ const vehHtml=vehicles.map(v=>{
+  const sub=[v.year,v.make,v.model].filter(Boolean).join(' ');
+  const rows=[];
+  if(v.registration&&(v.registration.expires||v.registration.state))rows.push(`<div class="row"><div class="main"><div class="k">Registration${v.registration.state?' · '+esc(v.registration.state):''}</div><div class="t">Expires</div></div><div><div class="amt" style="${dueColor(v.registration.expires)}">${fd(v.registration.expires)}</div>${duePill(v.registration.expires)}</div></div>`);
+  if(v.inspection&&v.inspection.due)rows.push(`<div class="row"><div class="main"><div class="k">Inspection</div><div class="t">Due</div></div><div><div class="amt" style="${dueColor(v.inspection.due)}">${fd(v.inspection.due)}</div>${duePill(v.inspection.due)}</div></div>`);
+  if(v.insurance&&(v.insurance.carrier||v.insurance.premium!==undefined))rows.push(`<div class="row"><div class="main"><div class="k">Insurance</div><div class="t">${esc(v.insurance.carrier||'')}</div><div class="d">${v.insurance.renews?'Renews '+fd(v.insurance.renews):''}</div></div><div><div class="amt">${v.insurance.premium!==undefined&&v.insurance.premium!==null?usd(+v.insurance.premium)+(v.insurance.period?'/'+(v.insurance.period==='month'?'mo':v.insurance.period==='year'?'yr':esc(v.insurance.period)):''):''}</div>${v.insurance.renews?duePill(v.insurance.renews):''}</div></div>`);
+  if(v.loan&&(v.loan.lender||v.loan.balance!==undefined))rows.push(`<div class="row"><div class="main"><div class="k">Loan${v.loan.lender?' · '+esc(v.loan.lender):''}</div><div class="t">${v.loan.balance!==undefined&&v.loan.balance!==null?usd(+v.loan.balance):''}</div><div class="d">${[v.loan.payment!==undefined&&v.loan.payment!==null?usd(+v.loan.payment)+' payment':'',rateTxt(v.loan.rate),v.loan.nextDue?'next due '+fd(v.loan.nextDue):'',v.loan.asOf?'as of '+fd(v.loan.asOf):''].filter(Boolean).join(' · ')}</div></div><div>${v.loan.nextDue?duePill(v.loan.nextDue):''}</div></div>`);
+  return`<h2>${esc(v.name||v.id)}</h2><div class="card"><div class="sub">${esc(sub)}${v.type?' · '+esc(v.type==='boat'?'Boat':'Car'):''}${v.vinLast?' · VIN …'+esc(v.vinLast):''}</div>${rows.join('')}${maintHtml(v)}</div>`;}).join('');
+ // --- Monthly spend: latest 6 months, stacked by category, filtered by vehicle chips (Equity-style multi-toggle) ---
+ const CATS=[['charging','Charging','#2fd3c4'],['gas','Gas','#f5c542'],['insurance','Insurance','#8C6BAE'],['loan','Loan','#3D7BD9'],['maintenance','Maintenance','#D9534F'],['registration','Registration','#4F8A8B']];
+ const catCol={};CATS.forEach(c=>catCol[c[0]]=c[2]);
+ const spend=Array.isArray(G.spend)?G.spend:[];
+ const months=[...new Set(spend.map(r=>r[0]))].sort().slice(-6);
+ const spendVids=[...new Set(spend.map(r=>r[1]))];
+ const selected=new Set(spendVids);
+ const chipsHtml=spendVids.length?`<h2>Vehicle</h2><div class="chips" id="gar-chips">${spendVids.map(id=>`<button class="chip on" data-v="${esc(id)}">${esc(vName(id))}</button>`).join('')}</div>`:'';
+ function spendUpdate(){
+  const el=$('#gar-spend');if(!el)return;
+  const rows=spend.filter(r=>selected.has(r[1]));
+  const byM={};months.forEach(m=>byM[m]={});
+  rows.forEach(r=>{if(!byM[r[0]])return;byM[r[0]][r[2]]=(byM[r[0]][r[2]]||0)+(+r[3]||0);});
+  const totals=months.map(m=>Object.values(byM[m]).reduce((a,b)=>a+b,0));
+  const mx=Math.max(1,...totals);
+  const grand=totals.reduce((a,b)=>a+b,0);
+  const mLab=m=>{const a=m.split('-').map(Number);return MN[a[1]-1]+' '+a[0];};
+  el.innerHTML=`<div class="eq-num">Total ${usd(Math.round(grand*100)/100)}${months.length?' · '+mLab(months[0])+' – '+mLab(months[months.length-1]):''}</div>`+(months.map((m,i)=>{const cats=CATS.filter(c=>(byM[m][c[0]]||0)>0);
+   const extra=Object.keys(byM[m]).filter(k=>!catCol[k]&&byM[m][k]>0);
+   const segs=cats.map(c=>`<div class="seg" style="width:${byM[m][c[0]]/mx*100}%;background:${c[2]}" title="${c[1]}: ${usd(byM[m][c[0]])}"></div>`).join('')+extra.map(k=>`<div class="seg" style="width:${byM[m][k]/mx*100}%;background:#888" title="${esc(k)}: ${usd(byM[m][k])}"></div>`).join('');
+   const brk=cats.map(c=>`${c[1]} ${usd(Math.round(byM[m][c[0]]*100)/100)}`).concat(extra.map(k=>`${esc(k)} ${usd(byM[m][k])}`)).join(' · ');
+   const [yy,mm]=m.split('-').map(Number);
+   return`<div style="margin-top:14px"><div class="row" style="padding:0;border-top:0"><div class="main"><div class="t">${MN[mm-1]} ${yy}</div></div><div class="amt">${usd(Math.round(totals[i]*100)/100)}</div></div><div class="hbar">${segs||'<div class="seg" style="width:0"></div>'}</div><div class="d" style="color:var(--t3);font-size:11px">${brk||'No spend'}</div></div>`;}).join('')||'<div class="d">No spend recorded.</div>');
+ }
+ $('#gar').innerHTML=`<h1>Garage</h1><div class="sub">As of ${esc(G.asOf||'')}</div>${flagHtml}${vehHtml}
+ <h2>Spend — last 6 months</h2>${chipsHtml}<div class="card" style="margin-top:10px"><div class="leg2">${CATS.map(c=>`<span><i style="background:${c[2]}"></i>${c[1]}</span>`).join('')}</div><div id="gar-spend"></div></div>`;
+ document.querySelectorAll('#gar-chips .chip').forEach(b=>b.onclick=()=>{
+  const id=b.dataset.v;
+  if(selected.has(id)){if(selected.size>1)selected.delete(id);}else selected.add(id);
+  b.classList.toggle('on',selected.has(id));
+  spendUpdate();
+ });
+ spendUpdate();
+}
+
 function render(D){const now=new Date();const key=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
  const keys=Object.keys(D.home).sort();const k=D.home[key]?key:keys[keys.length-1];
  const [y,m]=k.split('-').map(Number);const label=new Date(y,m-1,1).toLocaleString('en-US',{month:'long',year:'numeric'});
  const stale=k!==key;const H=D.home[k];
  const icon=s=>s==='ok'?'<span class="ic ok">✓</span>':s==='x'?'<span class="ic bad">✕</span>':'<span class="ic va">–</span>';
- $('#app').innerHTML=`<div class="tabs"><button class="tab on" data-t="home">Home</button><button class="tab" data-t="det">Details</button><button class="tab" data-t="eq">Equity</button></div>
+ $('#app').innerHTML=`<div class="tabs"><button class="tab on" data-t="home">Home</button><button class="tab" data-t="det">Details</button><button class="tab" data-t="eq">Equity</button>${D.garage?'<button class="tab" data-t="gar">Garage</button>':''}</div>
  <div id="home" class="view"><div class="sub" style="margin-top:14px">${stale?'Latest data':'This month'}</div><h1>${esc(label)}</h1>
  ${stale?`<div class="sub" style="color:var(--warn)">No data yet for ${new Date().toLocaleString('en-US',{month:'long'})}; showing ${esc(label)}</div>`:''}
  <div class="card" style="margin-top:16px;padding:4px 16px">${H.map((h,i)=>`<button class="prop" data-i="${i}">${icon(h.state)}<span class="pn">${esc(h.p)}</span><span class="ps ${h.state}">${esc(h.sum)}</span><span class="chev">›</span></button>`).join('')}</div><button class="link" id="refreshbtn" style="display:block;margin:14px auto 2px">↻ Refresh</button></div>
  <div id="det" class="view" style="display:none"></div>
- <div id="eq" class="view" style="display:none"></div>
+ <div id="eq" class="view" style="display:none"></div>${D.garage?'<div id="gar" class="view" style="display:none"></div>':''}
  <div id="scrim"></div><div id="sheet"><div class="grab"></div><div id="sc"></div></div>`;
  renderDetails(D);
  renderEquity(D);
+ if(D.garage)renderGarage(D);
  const rb=$('#refreshbtn');if(rb)rb.onclick=()=>refreshData(rb);
  document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===t));
-  ['home','det','eq'].forEach(v=>{const el=$('#'+v);el.style.display=v===t.dataset.t?'block':'none';if(v===t.dataset.t){el.style.animation='none';el.offsetHeight;el.style.animation='';}});if(t.dataset.t==='eq'&&window.__eqFix)window.__eqFix();window.scrollTo({top:0});});
+  ['home','det','eq','gar'].forEach(v=>{const el=$('#'+v);if(!el)return;el.style.display=v===t.dataset.t?'block':'none';if(v===t.dataset.t){el.style.animation='none';el.offsetHeight;el.style.animation='';}});if(t.dataset.t==='eq'&&window.__eqFix)window.__eqFix();window.scrollTo({top:0});});
  const close=()=>{$('#sheet').classList.remove('open');$('#scrim').classList.remove('open');};
  $('#scrim').onclick=close;
  document.querySelectorAll('.prop').forEach(b=>b.onclick=()=>{const h=H[b.dataset.i];
