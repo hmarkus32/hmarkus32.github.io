@@ -199,61 +199,156 @@ function renderGarage(D){
  const byId={};vehicles.forEach(v=>byId[v.id]=v);
  const vName=id=>id==='unassigned'?'Unassigned':(byId[id]?(byId[id].name||byId[id].id):String(id||''));
  const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+ const r2=n=>Math.round((+n||0)*100)/100;
  const pd=x=>{if(!x)return null;const a=String(x).split('-').map(Number);if(a.length<3||a.some(isNaN))return null;return new Date(a[0],a[1]-1,a[2]);};
  const ref=pd(G.asOf)||new Date();
  const fd=x=>{const d=pd(x);return d?d.toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric'}):String(x||'');};
+ const fds=x=>{const d=pd(x);return d?d.toLocaleString('en-US',{month:'short',day:'numeric'}):String(x||'');};
  const days=x=>{const d=pd(x);return d===null?null:Math.round((d-ref)/864e5);};
  const duePill=x=>{const n=days(x);if(n===null)return'';if(n<0)return'<span class="pill danger">Overdue</span>';if(n<=30)return'<span class="pill warning">Due soon</span>';return'';};
  const dueColor=x=>{const n=days(x);return n===null?'':n<0?'color:var(--bad)':n<=30?'color:var(--warn)':'';};
  const rateTxt=r=>r===null||r===undefined||r===''?'':((+r<=1?+r*100:+r).toLocaleString('en-US',{maximumFractionDigits:2})+'%');
  const toneMap={danger:'danger',warn:'warning',warning:'warning',success:'success',info:''};
  const toneTxt={danger:'Alert',warn:'Warning',warning:'Warning',success:'OK',info:'Info'};
+ // --- Month data: prefer G.months; fall back to G.spend ([YYYY-MM, vehicleId, category, amount, note]) if months is missing ---
+ let M=G.months&&typeof G.months==='object'?G.months:null;
+ if(!M){M={};(Array.isArray(G.spend)?G.spend:[]).forEach(r=>{const [m,vid,c,a,n]=r;const mm=M[m]=M[m]||{vehicles:{}};const v=mm.vehicles[vid]=mm.vehicles[vid]||{};const amt=+a||0;
+  if(c==='loan')v.loan={payment:r2((v.loan?v.loan.payment:0)+amt),principal:null,interest:null,status:'paid',note:n};
+  else if(c==='insurance')v.insurance={premium:r2((v.insurance?v.insurance.premium:0)+amt),status:'paid',note:n};
+  else if(c==='charging'||c==='gas')v[c]={amount:r2((v[c]?v[c].amount:0)+amt),note:n};
+  else (v[c]=v[c]||[]).push({item:n||c,amount:amt,note:n});});}
+ const mKey=k=>Math.floor(k/12)+'-'+String(k%12+1).padStart(2,'0');
+ const kOf=s=>{const a=String(s).split('-').map(Number);return a.length<2||a.some(isNaN)?null:a[0]*12+a[1]-1;};
+ const now=new Date(),nowK=now.getFullYear()*12+now.getMonth();
+ const allK=Object.keys(M).map(kOf).filter(k=>k!==null).sort((a,b)=>a-b);
+ const mveh=k=>{const m=M[mKey(k)];return m&&m.vehicles?m.vehicles:{};};
+ // Vehicle ids that appear in month data, in vehicles[] order, Unassigned last
+ const seen=new Set();allK.forEach(k=>Object.keys(mveh(k)).forEach(id=>seen.add(id)));
+ const vids=[...vehicles.map(v=>v.id).filter(id=>seen.has(id)&&id!=='unassigned'),...[...seen].filter(id=>!byId[id]&&id!=='unassigned').sort(),...(seen.has('unassigned')?['unassigned']:[])];
+ const selected=new Set(vids);
+ const CATS=[['principal','Principal','#3D7BD9'],['interest','Interest','#F5B841'],['loan','Loan','#6E548C'],['insurance','Insurance','#8C6BAE'],['charging','Charging','#2fd3c4'],['gas','Gas','#f5c542'],['maintenance','Maintenance','#D9534F'],['registration','Registration','#4F8A8B']];
+ const EXTRA_COL='#7FA7E8';
+ const lsum=a=>(Array.isArray(a)?a:[]).reduce((s,x)=>s+(+x.amount||0),0);
+ const isPaid=o=>o&&o.status!=='due';
+ // Paid amounts for one vehicle in one month. Due-but-unpaid items are tracked separately and never added to totals.
+ function vAgg(v){const c={};CATS.forEach(x=>c[x[0]]=0);const o={c,extras:0,dueLoan:0,dueIns:0,coOwed:0,coRec:0};if(!v)return o;
+  if(v.loan){if(isPaid(v.loan)){if(v.loan.principal===null||v.loan.principal===undefined)c.loan+=+v.loan.payment||0;else{c.principal+=+v.loan.principal||0;c.interest+=+v.loan.interest||0;}}else o.dueLoan+=+v.loan.payment||0;}
+  (Array.isArray(v.loanExtras)?v.loanExtras:[]).forEach(e=>{if(isPaid(e))o.extras+=+e.payment||0;});
+  if(v.insurance){if(isPaid(v.insurance))c.insurance+=+v.insurance.premium||0;else o.dueIns+=+v.insurance.premium||0;}
+  if(v.charging)c.charging+=+v.charging.amount||0;if(v.gas)c.gas+=+v.gas.amount||0;
+  c.maintenance+=lsum(v.maintenance);c.registration+=lsum(v.registration);
+  if(v.coOwner){o.coOwed+=+v.coOwner.shareOwed||0;o.coRec+=+v.coOwner.received||0;}
+  return o;}
+ function agg(ks,ids){const t=vAgg(null);ks.forEach(k=>{const mv=mveh(k);ids.forEach(id=>{const a=vAgg(mv[id]);CATS.forEach(x=>t.c[x[0]]+=a.c[x[0]]);['extras','dueLoan','dueIns','coOwed','coRec'].forEach(f=>t[f]+=a[f]);});});
+  CATS.forEach(x=>t.c[x[0]]=r2(t.c[x[0]]));['extras','dueLoan','dueIns','coOwed','coRec'].forEach(f=>t[f]=r2(t[f]));t.total=r2(CATS.reduce((s,x)=>s+t.c[x[0]],0));return t;}
+ const hasAct=k=>{const a=agg([k],vids);return a.total>0||a.extras>0||a.coRec>0;};
+ const avail=allK.filter(k=>k<=nowK&&hasAct(k)).sort((a,b)=>b-a);
+ const homeK=avail.includes(nowK)||!avail.length?(avail.length?nowK:(allK.length?Math.min(allK[allK.length-1],nowK):nowK)):avail[0];
+ const minK=avail.length?avail[avail.length-1]:homeK,maxK=Math.max(homeK,avail.length?avail[0]:homeK);
+ let month=homeK,period='1M';
+ const mLabel=k=>new Date(Math.floor(k/12),k%12,1).toLocaleString('en-US',{month:'long'}).toUpperCase()+(Math.floor(k/12)!==now.getFullYear()?' '+Math.floor(k/12):'');
+ const mShort=k=>MN[k%12].toUpperCase()+(Math.floor(k/12)!==now.getFullYear()?' '+Math.floor(k/12):'');
+ const mLong=k=>MN[k%12]+' '+Math.floor(k/12);
+ const range=()=>{const s=period==='3M'?month-2:period==='12M'?month-11:period==='YTD'?Math.floor(month/12)*12:month;const ks=[];for(let k=s;k<=month;k++)ks.push(k);return ks;};
  const flags=Array.isArray(G.flags)?G.flags:[];
- const flagHtml=flags.length?`<h2>Needs attention</h2><div class="card">${flags.map(f=>`<div class="row"><div class="main"><div class="k">${esc(vName(f.v))}</div><div class="t">${esc(f.t||'')}</div><div class="d">${esc(f.d||'')}</div></div><span class="pill ${toneMap[f.tone]||''}">${esc(toneTxt[f.tone]||f.tone||'Info')}</span></div>`).join('')}</div>`:'';
- const maintHtml=v=>{const ms=(Array.isArray(v.maintenance)?v.maintenance:[]).filter(m=>m.status!=='done').slice().sort((a,b)=>{const da=pd(a.due),db=pd(b.due);return (da?da.getTime():1/0)-(db?db.getTime():1/0);});
+ const flagHtml=()=>{const fs=flags.filter(f=>!vids.includes(f.v)||selected.has(f.v));if(!fs.length)return'';
+  return`<h2>Needs attention</h2><div class="card">${fs.map(f=>`<div class="row"><div class="main"><div class="k">${esc(vName(f.v))}</div><div class="t">${esc(f.t||'')}</div><div class="d">${esc(f.d||'')}</div></div><span class="pill ${toneMap[f.tone]||''}">${esc(toneTxt[f.tone]||f.tone||'Info')}</span></div>`).join('')}</div>`;};
+ const row=(k,t,d,amt,pill)=>`<div class="row"><div class="main">${k?`<div class="k">${k}</div>`:''}<div class="t">${t}</div>${d?`<div class="d">${d}</div>`:''}</div><div style="text-align:right"><div class="amt">${amt||''}</div>${pill||''}</div></div>`;
+ const stPill=s=>s==='paid'?'<span class="pill success">Paid</span>':s==='due'?'<span class="pill warning">Due</span>':s?`<span class="pill">${esc(s)}</span>`:'';
+ const sec=t=>`<div class="k" style="font-size:11px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;margin-top:14px">${t}</div>`;
+ const piBar=(p,i)=>{const s=(+p||0)+(+i||0);if(!s)return'';return`<div class="hbar" style="height:8px;border-radius:4px;margin:6px 0 0"><div class="seg" style="width:${p/s*100}%;background:#3D7BD9"></div><div class="seg" style="width:${i/s*100}%;background:#F5B841"></div></div>`;};
+ const perTxt=p=>p==='month'?'/mo':p==='year'?'/yr':p?'/'+esc(p):'';
+ // Standing (non-monthly) facts for a vehicle card
+ function standing(v){const rows=[];if(!v)return'';
+  if(v.registration&&(v.registration.expires||v.registration.state))rows.push(`<div class="row"><div class="main"><div class="k">Registration${v.registration.state?' · '+esc(v.registration.state):''}</div><div class="t">Expires</div></div><div style="text-align:right"><div class="amt" style="${dueColor(v.registration.expires)}">${v.registration.expires?fd(v.registration.expires):'Not on file'}</div>${duePill(v.registration.expires)}</div></div>`);
+  if(v.inspection&&v.inspection.due)rows.push(`<div class="row"><div class="main"><div class="k">Inspection</div><div class="t">Due</div></div><div style="text-align:right"><div class="amt" style="${dueColor(v.inspection.due)}">${fd(v.inspection.due)}</div>${duePill(v.inspection.due)}</div></div>`);
+  if(v.loan&&v.loan.balance!==undefined&&v.loan.balance!==null)rows.push(`<div class="row"><div class="main"><div class="k">Loan${v.loan.lender?' · '+esc(v.loan.lender):''}</div><div class="t">${usd(+v.loan.balance)} balance</div><div class="d">${[v.loan.payment!==undefined&&v.loan.payment!==null?usd(+v.loan.payment)+' payment':'',rateTxt(v.loan.rate),v.loan.nextDue?'next due '+fd(v.loan.nextDue):'',v.loan.asOf?'as of '+fd(v.loan.asOf):''].filter(Boolean).join(' · ')}</div></div><div style="text-align:right">${v.loan.nextDue?duePill(v.loan.nextDue):''}</div></div>`);
+  const ms=(Array.isArray(v.maintenance)?v.maintenance:[]).filter(m=>m.status!=='done');
+  ms.forEach(m=>rows.push(`<div class="row"><div class="main"><div class="k">Open item</div><div class="t">${esc(m.item||'')}</div><div class="d">${[m.dueMiles?Number(m.dueMiles).toLocaleString()+' mi':'',m.note?esc(m.note):''].filter(Boolean).join(' · ')}</div></div><div style="text-align:right"><div class="amt" style="${dueColor(m.due)}">${m.due?fd(m.due):''}</div><span class="pill ${m.status==='overdue'?'danger':m.status==='upcoming'?'warning':''}">${esc(m.status||'')}</span></div></div>`));
+  return rows.join('');}
+ // Month (or range) section for one vehicle id
+ function monthly(id,ks){const one=ks.length===1;const out=[];const ms=ks.filter(k=>mveh(k)[id]).map(k=>[k,mveh(k)[id]]);
   if(!ms.length)return'';
-  return`<div class="k" style="font-size:11px;color:var(--t3);text-transform:uppercase;letter-spacing:.06em;margin-top:14px">Maintenance</div>${ms.map(m=>`<div class="row"><div class="main"><div class="t">${esc(m.item||'')}</div><div class="d">${[m.dueMiles?Number(m.dueMiles).toLocaleString()+' mi':'',m.note?esc(m.note):''].filter(Boolean).join(' · ')}</div></div><div><div class="amt" style="${dueColor(m.due)}">${m.due?fd(m.due):''}</div><span class="pill ${m.status==='overdue'?'danger':m.status==='upcoming'?'warning':''}">${esc(m.status||'')}</span></div></div>`).join('')}`;};
- const vehHtml=vehicles.map(v=>{
-  const sub=[v.year,v.make,v.model].filter(Boolean).join(' ');
-  const rows=[];
-  if(v.registration&&(v.registration.expires||v.registration.state))rows.push(`<div class="row"><div class="main"><div class="k">Registration${v.registration.state?' · '+esc(v.registration.state):''}</div><div class="t">Expires</div></div><div><div class="amt" style="${dueColor(v.registration.expires)}">${fd(v.registration.expires)}</div>${duePill(v.registration.expires)}</div></div>`);
-  if(v.inspection&&v.inspection.due)rows.push(`<div class="row"><div class="main"><div class="k">Inspection</div><div class="t">Due</div></div><div><div class="amt" style="${dueColor(v.inspection.due)}">${fd(v.inspection.due)}</div>${duePill(v.inspection.due)}</div></div>`);
-  if(v.insurance&&(v.insurance.carrier||v.insurance.premium!==undefined))rows.push(`<div class="row"><div class="main"><div class="k">Insurance</div><div class="t">${esc(v.insurance.carrier||'')}</div><div class="d">${v.insurance.renews?'Renews '+fd(v.insurance.renews):''}</div></div><div><div class="amt">${v.insurance.premium!==undefined&&v.insurance.premium!==null?usd(+v.insurance.premium)+(v.insurance.period?'/'+(v.insurance.period==='month'?'mo':v.insurance.period==='year'?'yr':esc(v.insurance.period)):''):''}</div>${v.insurance.renews?duePill(v.insurance.renews):''}</div></div>`);
-  if(v.loan&&(v.loan.lender||v.loan.balance!==undefined))rows.push(`<div class="row"><div class="main"><div class="k">Loan${v.loan.lender?' · '+esc(v.loan.lender):''}</div><div class="t">${v.loan.balance!==undefined&&v.loan.balance!==null?usd(+v.loan.balance):''}</div><div class="d">${[v.loan.payment!==undefined&&v.loan.payment!==null?usd(+v.loan.payment)+' payment':'',rateTxt(v.loan.rate),v.loan.nextDue?'next due '+fd(v.loan.nextDue):'',v.loan.asOf?'as of '+fd(v.loan.asOf):''].filter(Boolean).join(' · ')}</div></div><div>${v.loan.nextDue?duePill(v.loan.nextDue):''}</div></div>`);
-  return`<h2>${esc(v.name||v.id)}</h2><div class="card"><div class="sub">${esc(sub)}${v.type?' · '+esc(v.type==='boat'?'Boat':'Car'):''}${v.vinLast?' · VIN …'+esc(v.vinLast):''}</div>${rows.join('')}${maintHtml(v)}</div>`;}).join('');
- // --- Monthly spend: latest 6 months, stacked by category, filtered by vehicle chips (Equity-style multi-toggle) ---
- const CATS=[['charging','Charging','#2fd3c4'],['gas','Gas','#f5c542'],['insurance','Insurance','#8C6BAE'],['loan','Loan','#3D7BD9'],['maintenance','Maintenance','#D9534F'],['registration','Registration','#4F8A8B']];
- const catCol={};CATS.forEach(c=>catCol[c[0]]=c[2]);
- const spend=Array.isArray(G.spend)?G.spend:[];
- const months=[...new Set(spend.map(r=>r[0]))].sort().slice(-6);
- const spendVids=[...new Set(spend.map(r=>r[1]))];
- const selected=new Set(spendVids);
- const chipsHtml=spendVids.length?`<h2>Vehicle</h2><div class="chips" id="gar-chips">${spendVids.map(id=>`<button class="chip on" data-v="${esc(id)}">${esc(vName(id))}</button>`).join('')}</div>`:'';
- function spendUpdate(){
-  const el=$('#gar-spend');if(!el)return;
-  const rows=spend.filter(r=>selected.has(r[1]));
-  const byM={};months.forEach(m=>byM[m]={});
-  rows.forEach(r=>{if(!byM[r[0]])return;byM[r[0]][r[2]]=(byM[r[0]][r[2]]||0)+(+r[3]||0);});
-  const totals=months.map(m=>Object.values(byM[m]).reduce((a,b)=>a+b,0));
-  const mx=Math.max(1,...totals);
-  const grand=totals.reduce((a,b)=>a+b,0);
-  const mLab=m=>{const a=m.split('-').map(Number);return MN[a[1]-1]+' '+a[0];};
-  el.innerHTML=`<div class="eq-num">Total ${usd(Math.round(grand*100)/100)}${months.length?' · '+mLab(months[0])+' – '+mLab(months[months.length-1]):''}</div>`+(months.map((m,i)=>{const cats=CATS.filter(c=>(byM[m][c[0]]||0)>0);
-   const extra=Object.keys(byM[m]).filter(k=>!catCol[k]&&byM[m][k]>0);
-   const segs=cats.map(c=>`<div class="seg" style="width:${byM[m][c[0]]/mx*100}%;background:${c[2]}" title="${c[1]}: ${usd(byM[m][c[0]])}"></div>`).join('')+extra.map(k=>`<div class="seg" style="width:${byM[m][k]/mx*100}%;background:#888" title="${esc(k)}: ${usd(byM[m][k])}"></div>`).join('');
-   const brk=cats.map(c=>`${c[1]} ${usd(Math.round(byM[m][c[0]]*100)/100)}`).concat(extra.map(k=>`${esc(k)} ${usd(byM[m][k])}`)).join(' · ');
-   const [yy,mm]=m.split('-').map(Number);
-   return`<div style="margin-top:14px"><div class="row" style="padding:0;border-top:0"><div class="main"><div class="t">${MN[mm-1]} ${yy}</div></div><div class="amt">${usd(Math.round(totals[i]*100)/100)}</div></div><div class="hbar">${segs||'<div class="seg" style="width:0"></div>'}</div><div class="d" style="color:var(--t3);font-size:11px">${brk||'No spend'}</div></div>`;}).join('')||'<div class="d">No spend recorded.</div>');
- }
- $('#gar').innerHTML=`<h1>Garage</h1><div class="sub">As of ${esc(G.asOf||'')}</div>${flagHtml}${vehHtml}
- <h2>Spend — last 6 months</h2>${chipsHtml}<div class="card" style="margin-top:10px"><div class="leg2">${CATS.map(c=>`<span><i style="background:${c[2]}"></i>${c[1]}</span>`).join('')}</div><div id="gar-spend"></div></div>`;
- document.querySelectorAll('#gar-chips .chip').forEach(b=>b.onclick=()=>{
-  const id=b.dataset.v;
+  // Loan
+  const loans=ms.filter(([k,v])=>v.loan);
+  if(one&&loans.length){const l=loans[0][1].loan;const split=l.principal!==null&&l.principal!==undefined;
+   out.push(row(`Loan payment${l.due?' · due '+esc(fds(l.due)):''}${l.paidOn?' · paid '+esc(fds(l.paidOn)):''}`,`${split?`Principal ${usd(r2(l.principal))} · Interest ${usd(r2(l.interest))}`:'Payment'}`,[l.balanceAfter!==undefined?`Balance ${usd(r2(l.balanceBefore))} → ${usd(r2(l.balanceAfter))}`:'',l.status==='due'?'Not paid yet, not counted in spend':'',esc(l.note||'')].filter(Boolean).join(' · ')+(split?piBar(l.principal,l.interest):''),usd(r2(l.payment)),stPill(l.status)));}
+  else if(loans.length){const paid=loans.filter(([k,v])=>isPaid(v.loan)),due=loans.filter(([k,v])=>!isPaid(v.loan));
+   const P=r2(paid.reduce((s,[k,v])=>s+(+v.loan.principal||0),0)),I=r2(paid.reduce((s,[k,v])=>s+(+v.loan.interest||0),0)),T=r2(paid.reduce((s,[k,v])=>s+(+v.loan.payment||0),0));
+   const split=paid.every(([k,v])=>v.loan.principal!==null&&v.loan.principal!==undefined);
+   out.push(row(`Loan · ${paid.length} payment${paid.length===1?'':'s'}`,split?`Principal ${usd(P)} · Interest ${usd(I)}`:'Payments',(due.length?`${due.length} due, not counted · `:'')+(split?piBar(P,I):''),usd(T),due.length?'<span class="pill warning">Due</span>':''));}
+  // Extra payments (e.g. GAP refund) — one-offs, outside the regular loan line
+  ms.forEach(([k,v])=>(Array.isArray(v.loanExtras)?v.loanExtras:[]).forEach(e=>out.push(row(`Extra payment${e.paidOn?' · '+esc(fds(e.paidOn)):''}${one?'':' · '+mLong(k)}`,e.kind==='gapRefund'?'GAP refund applied to loan':esc(e.kind||'Extra payment'),[e.principal!==undefined?`Principal ${usd(r2(e.principal))} · Interest ${usd(r2(e.interest))}`:'',e.balanceAfter!==undefined?'Balance after '+usd(r2(e.balanceAfter)):'',esc(e.note||'')].filter(Boolean).join(' · '),usd(r2(e.payment)),stPill(e.status)))));
+  // Month-end loan balance for multi-month ranges
+  if(!one){const last=[...ms].reverse().find(([k,v])=>v.loan&&isPaid(v.loan));if(last){const v=last[1];const ex=(Array.isArray(v.loanExtras)?v.loanExtras:[]).filter(isPaid);const bal=ex.length&&ex[ex.length-1].balanceAfter!==undefined?ex[ex.length-1].balanceAfter:v.loan.balanceAfter;if(bal!==undefined&&bal!==null)out.push(row('Loan balance',`End of ${mLong(last[0])}`,'','' +usd(r2(bal)),''));}}
+  // Insurance on its own line
+  const ins=ms.filter(([k,v])=>v.insurance);
+  if(one&&ins.length){const i=ins[0][1].insurance;out.push(row(`Insurance${i.carrier?' · '+esc(i.carrier):''}`,`Premium${i.coversMonth?' for '+esc(mLong(kOf(i.coversMonth))):''}`,[i.due?'due '+fds(i.due)+(i.dueInferred?' (inferred)':''):'',i.paidOn?'paid '+fds(i.paidOn):'',esc(i.note||'')].filter(Boolean).join(' · '),usd(r2(i.premium))+perTxt(i.period),stPill(i.status)));}
+  else if(ins.length){const paid=ins.filter(([k,v])=>isPaid(v.insurance));const T=r2(paid.reduce((s,[k,v])=>s+(+v.insurance.premium||0),0));const car=[...new Set(ins.map(([k,v])=>v.insurance.carrier).filter(Boolean))].join(', ');
+   out.push(row(`Insurance${car?' · '+esc(car):''}`,`${paid.length} premium${paid.length===1?'':'s'}`,ins.length>paid.length?`${ins.length-paid.length} due, not counted`:'',usd(T),''));}
+  // Charging / gas
+  [['charging','Charging'],['gas','Gas']].forEach(([c,L])=>{const xs=ms.filter(([k,v])=>v[c]&&+v[c].amount);if(!xs.length)return;const T=r2(xs.reduce((s,[k,v])=>s+(+v[c].amount||0),0));out.push(row('',L,one?esc(xs[0][1][c].note||''):`${xs.length} month${xs.length===1?'':'s'}`,usd(T),''));});
+  // Maintenance & registration items
+  [['maintenance','Maintenance'],['registration','Registration']].forEach(([c,L])=>ms.forEach(([k,v])=>(Array.isArray(v[c])?v[c]:[]).forEach(it=>out.push(row(`${L}${it.date?' · '+esc(fds(it.date)):(one?'':' · '+mLong(k))}`,esc(it.item||it.note||L),it.item&&it.note&&it.note!==it.item?esc(it.note):'',usd(r2(it.amount)),'')))));
+  // Co-owner share (an inflow, not a cost)
+  const co=ms.filter(([k,v])=>v.coOwner);
+  if(co.length){const ow=r2(co.reduce((s,[k,v])=>s+(+v.coOwner.shareOwed||0),0)),rc=r2(co.reduce((s,[k,v])=>s+(+v.coOwner.received||0),0));const rb=co[co.length-1][1].coOwner.runningBalance;
+   out.push(row('Co-owners · 50% share',`Received ${usd(rc)} of ${usd(ow)} owed`,rb!==undefined&&rb!==null?`Running balance ${rb>0?usd(r2(rb))+' they owe':rb<0?usd(r2(-rb))+' credit':'even'}`:'',`<span style="color:var(--ok)">+${usd(rc)}</span>`,''));}
+  return out.join('');}
+ // Due items after the current month (not counted), shown on the current month's card
+ function upcoming(id,ks){if(ks[ks.length-1]!==homeK||homeK!==nowK)return'';const out=[];
+  allK.filter(k=>k>nowK).forEach(k=>{const v=mveh(k)[id];if(!v)return;
+   if(v.loan&&v.loan.status==='due')out.push(row(`Coming up · ${mLong(k)}`,`Loan payment${v.loan.due?' due '+esc(fds(v.loan.due)):''}`,v.loan.principal!==undefined&&v.loan.principal!==null?`Principal ${usd(r2(v.loan.principal))} · Interest ${usd(r2(v.loan.interest))} · not counted until paid`:'Not counted until paid',usd(r2(v.loan.payment)),stPill('due')));
+   if(v.insurance&&v.insurance.status==='due')out.push(row(`Coming up · ${mLong(k)}`,'Insurance premium','Not counted until paid',usd(r2(v.insurance.premium)),stPill('due')));});
+  return out.join('');}
+ function cards(ks){const ids=[...vehicles.map(v=>v.id).filter(id=>id!=='unassigned'&&(vids.includes(id)?selected.has(id):false)),...vids.filter(id=>!byId[id]&&selected.has(id))];
+  return ids.map(id=>{const v=byId[id];const sub=v?[v.year,v.make,v.model].filter(Boolean).join(' '):'Spend not tied to one vehicle';
+   const mh=monthly(id,ks),up=upcoming(id,ks);
+   return`<h2>${esc(vName(id))}</h2><div class="card"><div class="sub">${esc(sub)}${v&&v.type?' · '+esc(v.type==='boat'?'Boat':'Car'):''}${v&&v.vinLast?' · VIN …'+esc(v.vinLast):''}</div>${standing(v)}${sec(ks.length===1?mLong(ks[0]):mLong(ks[0])+' – '+mLong(ks[ks.length-1]))}${mh||'<div class="d" style="color:var(--t3);font-size:13px;padding:10px 0">No activity in this period.</div>'}${up}</div>`;}).join('');}
+ const chipsHtml=vids.length?`<h2>Vehicle</h2><div class="chips" id="gar-chips">${vids.map(id=>`<button class="chip on" data-v="${esc(id)}">${esc(vName(id))}</button>`).join('')}</div>`:'';
+ $('#gar').innerHTML=`<h1>Garage</h1><div class="sub">As of ${esc(G.asOf||'')} · each payment counted in the month it covers</div>${chipsHtml}
+ <div class="mnav" id="gar-mn"><button id="gar-prev" aria-label="Previous month">‹</button><button id="gar-mt" class="mt"></button><button id="gar-next" aria-label="Next month">›</button>
+ <div class="mdd" id="gar-dd">${avail.map(k=>`<button data-m="${k}">${mLabel(k)}</button>`).join('')}</div></div>
+ <div class="chips" id="gar-period" style="margin-top:10px"><button class="chip on" data-per="1M">Month</button><button class="chip" data-per="3M">Last 3 months</button><button class="chip" data-per="YTD">YTD</button><button class="chip" data-per="12M">Last 12 months</button></div>
+ <h2>Spend</h2><div class="card"><div class="eq-num" id="gar-total" style="font-size:22px"></div><div class="leg2" id="gar-leg" style="margin:8px 0 0"></div><div class="hbar" id="gar-bar"></div><div class="d" id="gar-note" style="color:var(--t3);font-size:11px;margin-top:6px"></div></div>
+ <div id="gar-co"></div>
+ <h2 id="gar-th">By month</h2><div class="card"><div id="gar-trend"></div></div>
+ <div id="gar-flags"></div><div id="gar-cards"></div>`;
+ function trendHtml(ks){const end=ks[ks.length-1];const n=Math.max(6,ks.length);const tk=[];for(let k=end-n+1;k<=end;k++)if(k>=allK[0])tk.push(k);
+  const A=tk.map(k=>agg([k],[...selected]));const mx=Math.max(1,...A.map(a=>a.total+a.extras));
+  return`<div style="display:flex;gap:6px;align-items:flex-end;height:170px">${tk.map((k,i)=>{const a=A[i];const inR=ks.includes(k);
+   const segs=CATS.filter(c=>a.c[c[0]]>0).map(c=>`<div style="height:${a.c[c[0]]/mx*100}%;background:${c[2]};min-height:1px" title="${c[1]}: ${usd(a.c[c[0]])}"></div>`).reverse().join('');
+   const ex=a.extras>0?`<div style="height:${a.extras/mx*100}%;background:repeating-linear-gradient(45deg,${EXTRA_COL} 0 4px,transparent 4px 7px);min-height:1px" title="Extra payment: ${usd(a.extras)}"></div>`:'';
+   return`<button data-gk="${k}" style="flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;gap:4px;background:none;border:0;padding:0;font:inherit;color:var(--t3);opacity:${inR?1:.4}"><div style="font-size:10px;text-align:center;font-variant-numeric:tabular-nums;color:${inR?'var(--t2)':'var(--t3)'}">${a.total?'$'+Math.round(a.total).toLocaleString('en-US'):''}</div><div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;border-radius:6px 6px 2px 2px;overflow:hidden">${ex}${segs}</div><div style="font-size:11px;text-align:center;${inR?'color:var(--t);font-weight:700':''}">${MN[k%12]}</div></button>`;}).join('')}</div>`;}
+ function update(){const ks=range(),ids=[...selected];const a=agg(ks,ids);
+  $('#gar-mt').textContent=period==='1M'?mLabel(month):mShort(ks[0])+' \u2013 '+mShort(month);
+  $('#gar-prev').disabled=ks[0]<=minK;$('#gar-next').disabled=month>=maxK;
+  const cs=CATS.filter(c=>a.c[c[0]]>0);
+  $('#gar-total').textContent=usd(a.total);
+  $('#gar-leg').innerHTML=cs.map(c=>`<span><i style="background:${c[2]}"></i>${c[1]} <b>${usd(a.c[c[0]])}</b></span>`).join('')+(a.extras>0?`<span><i style="background:${EXTRA_COL}"></i>Extra payment <b>${usd(a.extras)}</b></span>`:'');
+  const sc=Math.max(a.total,1);
+  $('#gar-bar').innerHTML=cs.map(c=>`<div class="seg" style="width:${a.c[c[0]]/sc*100}%;background:${c[2]}" title="${c[1]}: ${usd(a.c[c[0]])}"></div>`).join('')||'<div class="seg" style="width:0;min-width:0"></div>';
+  const notes=[];const ln=r2(a.c.principal+a.c.interest+a.c.loan);if(ln)notes.push(`Loan payments ${usd(ln)} (principal + interest)`);
+  if(a.extras>0)notes.push(`${usd(a.extras)} extra payment (e.g. GAP refund) applied to a loan, shown separately and not in the total`);
+  if(a.dueLoan+a.dueIns>0)notes.push(`${usd(r2(a.dueLoan+a.dueIns))} due but not yet paid, not counted`);
+  $('#gar-note').textContent=notes.join(' · ');
+  $('#gar-co').innerHTML=a.coOwed>0||a.coRec>0?`<h2>Co-owner share</h2><div class="card"><div class="row" style="padding:0;border:0"><div class="main"><div class="t">Received ${usd(a.coRec)}</div><div class="d">${usd(a.coOwed)} owed (50% of shared loan, insurance and repairs)</div></div><div class="amt" style="color:${a.coRec-a.coOwed>=-0.005?'var(--ok)':'var(--warn)'}">${a.coRec-a.coOwed>=0?'+':'−'}${usd(Math.abs(r2(a.coRec-a.coOwed)))}</div></div><div class="hbar" style="height:10px;border-radius:5px"><div class="seg" style="width:${Math.min(100,a.coOwed?a.coRec/a.coOwed*100:100)}%;background:#7D9B6A"></div></div><div class="d" style="color:var(--t3);font-size:11px">Inflow, not a cost: not subtracted from spend</div></div>`:'';
+  $('#gar-th').textContent=period==='1M'?'By month':'By month · selected range';
+  $('#gar-trend').innerHTML=trendHtml(ks);
+  $('#gar-trend').querySelectorAll('[data-gk]').forEach(b=>b.onclick=()=>{const k=+b.dataset.gk;if(period!=='1M'){period='1M';document.querySelectorAll('#gar-period .chip').forEach(x=>x.classList.toggle('on',x.dataset.per==='1M'));}go(k);});
+  $('#gar-flags').innerHTML=flagHtml();
+  $('#gar-cards').innerHTML=cards(ks);}
+ const go=k=>{if(k<minK||k>maxK)return;month=k;$('#gar-dd').classList.remove('open');update();};
+ $('#gar-prev').onclick=()=>go(month-1);$('#gar-next').onclick=()=>go(month+1);
+ $('#gar-mt').onclick=()=>{const d=$('#gar-dd');d.querySelectorAll('button').forEach(b=>b.classList.toggle('on',+b.dataset.m===month));d.classList.toggle('open');};
+ $('#gar-dd').onclick=ev=>{const b=ev.target.closest('[data-m]');if(b)go(+b.dataset.m);};
+ if(!window.__garDoc){window.__garDoc=1;document.addEventListener('pointerdown',ev=>{const d=$('#gar-dd');if(d&&!ev.target.closest('#gar-mn'))d.classList.remove('open');});}
+ document.querySelectorAll('#gar-chips .chip').forEach(b=>b.onclick=()=>{const id=b.dataset.v;
   if(selected.has(id)){if(selected.size>1)selected.delete(id);}else selected.add(id);
-  b.classList.toggle('on',selected.has(id));
-  spendUpdate();
- });
- spendUpdate();
+  b.classList.toggle('on',selected.has(id));update();});
+ document.querySelectorAll('#gar-period .chip').forEach(b=>b.onclick=()=>{period=b.dataset.per;if(period!=='1M')month=homeK;document.querySelectorAll('#gar-period .chip').forEach(x=>x.classList.toggle('on',x===b));update();});
+ window.__garAgg=agg;window.__garState=()=>({month,period,range:range().map(mKey),selected:[...selected]});
+ update();
 }
 
 function render(D){const now=new Date();const key=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
