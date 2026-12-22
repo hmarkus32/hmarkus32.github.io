@@ -86,27 +86,66 @@ function renderDetails(D){const F={p:'All',m:'All',c:'All',s:'All'};const R=D.ro
  requestAnimationFrame(update);}
 
 function renderEquity(D){
- const R=D.rows.map(r=>({m:r[0],p:r[1],c:r[2],item:r[3],due:r[4],paid:r[5],dir:r[6],st:r[7],date:r[8],note:r[9]}));
+ const R=D.rows.map((r,idx)=>({idx,m:r[0],p:r[1],c:r[2],item:r[3],due:r[4],paid:r[5],dir:r[6],st:r[7],date:r[8],note:r[9],y:r[10]}));
  const props=D.props||[];
  const selected=new Set(props);
  const colors={Principal:'#3D7BD9',Interest:'#F5B841',Escrow:'#8C6BAE',Utilities:'#4F8A8B',HOA:'#B49AC9',Expenses:'#D9534F',Mortgage:'#6E548C',Revenue:'#7D9B6A'};
  const sh=o=>o.replace(' Mountain',' Mtn');
+ const usd2=n=>'$'+Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
  let tipK=null,cur={costs:[],total:0};
  const MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
  const now=new Date(),nowK=now.getFullYear()*12+now.getMonth();
- const mk=m=>{const i=MN.indexOf(m);return i<0?null:(i>now.getMonth()+2?now.getFullYear()-1:now.getFullYear())*12+i;};
- R.forEach(e=>e.k=mk(e.m));
+ const mk=(m,y)=>{const i=MN.indexOf(m);if(i<0)return null;const yr=y||(i>now.getMonth()+2?now.getFullYear()-1:now.getFullYear());return yr*12+i;};
+ R.forEach(e=>e.k=mk(e.m,e.y));
  const avail=[...new Set(R.filter(e=>e.paid!==null&&e.k!==null&&e.k<=nowK).map(e=>e.k))].sort((a,b)=>b-a);
  let month=avail.includes(nowK)||!avail.length?nowK:avail[0];
  const homeK=month;
  const minK=avail.length?avail[avail.length-1]:nowK;
  let period='1M';
+ const txF={c:'All',s:'All',q:''};
  const mLabel=k=>new Date(Math.floor(k/12),k%12,1).toLocaleString('en-US',{month:'long'}).toUpperCase()+(Math.floor(k/12)!==now.getFullYear()?' '+Math.floor(k/12):'');
  const KS=['HOA','Utilities','Escrow','Expenses','Interest','Principal','Mortgage'];
  let lineF=0;
  function placeLine(){const line=$('#eq-line');if(!line)return;const cb2=$('#eq-cost'),rv2=$('#eq-rev');if(!cb2||!rv2)return;
   const wr=$('#eq-bars').getBoundingClientRect(),cr=cb2.getBoundingClientRect(),rr=rv2.getBoundingClientRect();
   if(!rr.width)return;line.style.left=(rr.left-wr.left+lineF*rr.width)+'px';line.style.top=(cr.top-wr.top)+'px';line.style.height=(rr.bottom-cr.top)+'px';}
+ function matchTxCat(e,c){
+  if(c==='All')return true;
+  if(c==='Rent / In')return e.dir==='in';
+  if(c==='Mortgage')return e.c==='Mortgage';
+  if(c==='Utilities')return e.c==='Utilities';
+  if(c==='HOA')return e.c==='HOA'||e.c==='HOA payment'||e.c==='HOA fine/charge';
+  if(c==='Expenses')return e.dir==='out'&&!['Mortgage','Utilities','HOA','HOA payment','HOA fine/charge'].includes(e.c);
+  if(c==='Memos')return e.dir==='memo';
+  return true;
+ }
+ function renderTx(sel,startK,endK){
+  const q=txF.q.trim().toLowerCase();
+  const base=R.filter(e=>sel.includes(e.p)&&e.k!==null&&e.k>=startK&&e.k<=endK);
+  const filtered=base.filter(e=>matchTxCat(e,txF.c)&&(txF.s==='All'||e.st===txF.s)&&(!q||[e.m,e.p,e.c,e.item,e.date,e.note,e.st].some(v=>String(v||'').toLowerCase().includes(q))))
+   .sort((a,b)=>(b.k-a.k)||(b.idx-a.idx));
+  const h=$('#eq-txh');if(h)h.textContent='Transactions ('+filtered.length+')';
+  const sumIn=filtered.filter(e=>e.dir==='in'&&e.paid!==null).reduce((a,e)=>a+e.paid,0);
+  const sumOut=filtered.filter(e=>e.dir==='out'&&e.paid!==null).reduce((a,e)=>a+e.paid,0);
+  const memos=filtered.filter(e=>e.dir==='memo').length;
+  const sm=$('#eq-txsum');
+  if(sm){
+   const parts=[filtered.length+' shown'];
+   if(sumIn>0)parts.push('In +'+usd2(sumIn));
+   if(sumOut>0)parts.push('Out −'+usd2(sumOut));
+   if(memos>0)parts.push(memos+' memo'+(memos===1?'':'s')+' (excl. from totals)');
+   sm.textContent=parts.join(' · ');
+  }
+  const el=$('#eq-txlist');
+  if(!el)return;
+  el.innerHTML=filtered.map((e,i)=>{
+   const isMemo=e.dir==='memo';
+   const amt=isMemo?usd(e.paid!==null?e.paid:e.due):(e.paid===null?'unknown':(e.dir==='in'?'+':'−')+usd(e.paid));
+   const col=isMemo?'var(--t3)':e.dir==='in'?'var(--t)':'var(--t2)';
+   const meta='Due '+usd(e.due)+(e.date?' · '+esc(e.date):'')+(e.note?'. '+esc(e.note):'');
+   return `<div class="row" style="animation-delay:${Math.min(i*18,240)}ms"><div class="main"><div class="k">${esc(e.m)} · ${esc(e.p)} · ${esc(e.c)}</div><div class="t">${esc(e.item)}</div><div class="d">${meta}</div></div><div><div class="amt" style="color:${col}">${amt}</div><span class="pill ${tone(e.st)}">${esc(e.st)}</span></div></div>`;
+  }).join('')||'<div class="d">No transactions match these filters.</div>';
+ }
  function update(){
   const sel=[...selected];
   const startK=period==='3M'?month-2:period==='12M'?month-11:period==='YTD'?Math.floor(month/12)*12:month;
@@ -131,7 +170,7 @@ function renderEquity(D){
   const rv=$('#eq-rev .seg');rv.style.width=(revenue/scale*100)+'%';rv.style.minWidth=revenue?'':'0';rv.title=`Revenue: ${usd(revenue)}`;
   lineF=revenue/scale;
   const mShort=k=>MN[k%12].toUpperCase()+(Math.floor(k/12)!==now.getFullYear()?' '+Math.floor(k/12):'');
-  $('#eq-mt').textContent=period==='1M'?mLabel(month):mShort(startK)+' \u2013 '+mShort(month);$('#eq-prev').disabled=startK<=minK;$('#eq-next').disabled=month>=nowK;
+  $('#eq-mt').textContent=period==='1M'?mLabel(month):mShort(startK)+' – '+mShort(month);$('#eq-prev').disabled=startK<=minK;$('#eq-next').disabled=month>=nowK;
   $('#eq-cost-sum').textContent=usd(totalCost);
   $('#eq-rev-sum').textContent=usd(revenue);
   const leg=['HOA','Utilities','Escrow','Expenses','Interest','Principal'].map(k=>costs.find(c=>c.k===k)).filter(Boolean).map(c=>`<span data-k="${c.k}" style="cursor:pointer"><i style="background:${colors[c.k]||'#888'}"></i>${c.k}</span>`).join('');
@@ -149,7 +188,38 @@ function renderEquity(D){
    qe.style.width=(T?Math.abs(E)/T*100:0)+'%';qb.style.width=(T?(neg?V:B)/T*100:0)+'%';
    const ld=qe.closest('.card').querySelector('.leg2 i');if(ld)ld.style.background=neg?'#D9534F':'#7D9B6A';
    $('#eqp-eqv').textContent=neg?'-'+usd(Math.round(-E)):usd(E);$('#eqp-eqv').style.color=neg?'#D9534F':'';$('#eqp-balv').textContent=usd(B);$('#eqp-val').textContent=usd(V);
-   const miss=sel.filter(x=>!D.assets[x]);$('#eqp-note').textContent=miss.length?('No value/balance on file for: '+miss.join(', ')):'';}
+   const miss=sel.filter(x=>!D.assets[x]);$('#eqp-note').textContent=miss.length?('No value/balance on file for: '+miss.join(', ')):'';
+   // Loan Principal Paydown
+   const perProp=av.map(p=>{
+    const curBal=+D.assets[p].balance||0;
+    const pPrin=R.filter(e=>e.p===p&&e.dir==='out'&&e.c==='Mortgage'&&/principal/i.test(e.item)&&e.paid!==null&&e.k!==null);
+    const afterEnd=pPrin.filter(e=>e.k>month).reduce((a,e)=>a+e.paid,0);
+    const inPer=pPrin.filter(e=>e.k>=startK&&e.k<=month).reduce((a,e)=>a+e.paid,0);
+    const endBal=Math.round((curBal+afterEnd)*100)/100;
+    const startBal=Math.round((endBal+inPer)*100)/100;
+    const paidDown=Math.round(inPer*100)/100;
+    const latestK=pPrin.length?Math.max(...pPrin.map(e=>e.k)):null;
+    const pendingEnd=latestK!==null&&month>latestK;
+    return {p,startBal,endBal,paidDown,pendingEnd,secondLien:D.assets[p].secondLien||0};
+   });
+   const totStart=Math.round(perProp.reduce((a,x)=>a+x.startBal,0)*100)/100;
+   const totEnd=Math.round(perProp.reduce((a,x)=>a+x.endBal,0)*100)/100;
+   const totPaid=Math.round(perProp.reduce((a,x)=>a+x.paidDown,0)*100)/100;
+   const flow=$('#eq-pp-flow'),paidEl=$('#eq-pp-paid'),listEl=$('#eq-pp-list'),sumEl=$('#eq-pp-sum'),noteEl=$('#eq-pp-note');
+   if(flow)flow.innerHTML=`<span>${usd2(totStart)}</span><span class="pp-arr">→</span><span>${usd2(totEnd)}</span>`;
+   if(paidEl){paidEl.textContent=usd2(totPaid)+' paid down';paidEl.style.color=totPaid>0?'#7D9B6A':'var(--t2)';}
+   if(sumEl)sumEl.textContent='By property ('+perProp.length+')';
+   if(listEl)listEl.innerHTML=perProp.map(x=>`<div class="pp-row"><div><div style="font-weight:600">${esc(x.p)}</div>${x.pendingEnd?'<div class="d" style="color:var(--warn)">'+esc(MN[month%12])+' mortgage not yet recorded</div>':''}</div><div class="pp-num"><div>${usd2(x.startBal)} → ${usd2(x.endBal)}</div><div style="color:${x.paidDown>0?'#7D9B6A':'var(--t3)'};font-weight:600">${usd2(x.paidDown)} paid down</div></div></div>`).join('');
+   if(noteEl){
+    const notes=[];
+    const pend=perProp.filter(x=>x.pendingEnd).map(x=>x.p);
+    if(pend.length)notes.push(pend.join(', ')+' '+MN[month%12]+' mortgage not yet recorded.');
+    const sec=perProp.filter(x=>x.secondLien>0);
+    if(sec.length)notes.push('First mortgages only (excludes '+sec.map(x=>x.p+' solar loan '+usd2(x.secondLien)).join(', ')+').');
+    noteEl.textContent=notes.join(' ');
+   }
+  }
+  renderTx(sel,startK,month);
  }
  function showTip(){const t=$('#eq-tip');const c=tipK&&cur.costs.find(x=>x.k===tipK);
   if(!c){tipK=null;t.style.opacity=0;t.style.transform='translateY(4px)';return;}
@@ -160,6 +230,8 @@ function renderEquity(D){
   const w=t.offsetWidth;const x=Math.max(8,Math.min(r.left+r.width/2-card.left-w/2,card.width-w-8));
   t.style.left=x+'px';t.style.top=(bar.bottom-card.top+6)+'px';t.style.opacity=1;t.style.transform='translateY(0)';
  }
+ const txCats=['All','Rent / In','Mortgage','Utilities','HOA','Expenses','Memos'];
+ const txSts=['All','Paid','Unpaid','Scheduled','Memo','Unknown'];
  $('#eq').innerHTML=`<h1>Equity</h1><div class="sub">Cash flow · same scale on both bars</div>
  <h2>Properties</h2><div class="chips" id="eq-chips">${props.map(p=>`<button class="chip on" data-p="${esc(p)}">${esc(sh(p))}</button>`).join('')}</div>
  <div class="mnav" id="eq-mn"><button id="eq-prev" aria-label="Previous month">‹</button><button id="eq-mt" class="mt"></button><button id="eq-next" aria-label="Next month">›</button>
@@ -173,7 +245,13 @@ function renderEquity(D){
  </div>
  <h2>Net</h2><div class="card"><div class="eq-num" id="eq-net" style="font-size:22px"></div></div>
  <h2>Net before principal</h2><div class="card"><div class="eq-num" id="eq-netp" style="font-size:22px"></div><div class="d" style="color:var(--t3);font-size:11px;margin-top:4px">Principal paydown excluded — it builds equity, it is not an expense</div></div>${D.assets?`
- <h2>Equity progress</h2><div class="card"><div class="eq-num" id="eqp-pct"></div><div class="hbar"><div class="seg" id="eqp-eq" style="width:0;background:#7D9B6A"></div><div class="seg" id="eqp-bal" style="width:0;background:#6E548C"></div></div><div class="leg2" style="margin-top:8px"><span><i style="background:#7D9B6A"></i>Equity <b id="eqp-eqv"></b></span><span><i style="background:#6E548C"></i>Loan balance <b id="eqp-balv"></b></span><span>Est. value <b id="eqp-val"></b></span></div><div class="d" id="eqp-note" style="color:var(--t3);font-size:11px;margin-top:6px"></div></div>`:``}`;
+ <h2>Equity progress</h2><div class="card"><div class="eq-num" id="eqp-pct"></div><div class="hbar"><div class="seg" id="eqp-eq" style="width:0;background:#7D9B6A"></div><div class="seg" id="eqp-bal" style="width:0;background:#6E548C"></div></div><div class="leg2" style="margin-top:8px"><span><i style="background:#7D9B6A"></i>Equity <b id="eqp-eqv"></b></span><span><i style="background:#6E548C"></i>Loan balance <b id="eqp-balv"></b></span><span>Est. value <b id="eqp-val"></b></span></div><div class="d" id="eqp-note" style="color:var(--t3);font-size:11px;margin-top:6px"></div></div>
+ <h2>Loan principal paydown</h2><div class="card"><div class="pp-flow" id="eq-pp-flow"></div><div class="pp-paid" id="eq-pp-paid"></div><details class="pp-det"><summary id="eq-pp-sum">By property</summary><div id="eq-pp-list"></div></details><div class="d" id="eq-pp-note" style="color:var(--t3);font-size:11px;margin-top:4px"></div></div>`:''}
+ <h2 id="eq-txh">Transactions</h2>
+ <div class="chips" id="eq-txc">${txCats.map(c=>`<button class="chip${c==='All'?' on':''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+ <div class="grid2" style="margin:10px 0"><input class="tx-search" id="eq-txq" type="search" placeholder="Search transactions…" aria-label="Search transactions"><select id="eq-txs" aria-label="Status">${txSts.map(s=>`<option value="${s}">${s==='All'?'Status: All':s}</option>`).join('')}</select></div>
+ <div class="tx-sum" id="eq-txsum"></div>
+ <div class="card" id="eq-txlist"></div>`;
  $('#eq-cc').addEventListener('click',ev=>{const el=ev.target.closest('[data-k]');if(!el)return;tipK=tipK===el.dataset.k?null:el.dataset.k;showTip();});
  document.addEventListener('pointerdown',ev=>{if(tipK&&!ev.target.closest('#eq-cc [data-k],#eq-mn')){tipK=null;showTip();}
   if(!ev.target.closest('#eq-mn'))$('#eq-dd').classList.remove('open');});
@@ -188,11 +266,13 @@ function renderEquity(D){
   update();
  });
  document.querySelectorAll('#eq-period .chip').forEach(b=>b.onclick=()=>{period=b.dataset.per;if(period!=='1M')month=homeK;document.querySelectorAll('#eq-period .chip').forEach(x=>x.classList.toggle('on',x===b));update();});
+ $('#eq-txc').addEventListener('click',ev=>{const b=ev.target.closest('.chip');if(!b)return;txF.c=b.dataset.c;$('#eq-txc').querySelectorAll('.chip').forEach(x=>x.classList.toggle('on',x===b));const startK=period==='3M'?month-2:period==='12M'?month-11:period==='YTD'?Math.floor(month/12)*12:month;renderTx([...selected],startK,month);});
+ $('#eq-txs').onchange=()=>{txF.s=$('#eq-txs').value;const startK=period==='3M'?month-2:period==='12M'?month-11:period==='YTD'?Math.floor(month/12)*12:month;renderTx([...selected],startK,month);};
+ $('#eq-txq').oninput=()=>{txF.q=$('#eq-txq').value;const startK=period==='3M'?month-2:period==='12M'?month-11:period==='YTD'?Math.floor(month/12)*12:month;renderTx([...selected],startK,month);};
  window.__eqFix=update;
  if(!window.__eqRes){window.__eqRes=1;window.addEventListener('resize',()=>{if(window.__eqFix)window.__eqFix();});}
  update();
 }
-
 function renderGarage(D){
  const G=D.garage;if(!G||!$('#gar'))return;
  const vehicles=Array.isArray(G.vehicles)?G.vehicles:[];
